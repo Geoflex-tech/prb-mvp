@@ -163,3 +163,55 @@ def test_sms_inbound_price_and_logs():
     assert logs_resp.status_code == 200
     logs = logs_resp.json()
     assert len(logs) >= 2
+    def test_admin_stats():
+    r = client.get("/admin/stats", headers={"X-Admin-Token": "test-token"})
+    assert r.status_code == 200
+    data = r.json()
+    assert "users_total" in data
+    assert "commodities_active" in data
+    assert "sms_total" in data
+    assert data["users_total"] >= 1
+
+
+def test_admin_add_and_toggle_commodity():
+    r_add = client.post(
+        "/admin/commodities",
+        headers={"X-Admin-Token": "test-token"},
+        json={
+            "slug": "pepper",
+            "name_en": "Pepper",
+            "name_local": "Barkono",
+            "unit": "bag",
+            "active": True,
+        },
+    )
+    assert r_add.status_code == 200
+    cid = r_add.json()["id"]
+
+    r_patch = client.patch(
+        f"/admin/commodities/{cid}",
+        headers={"X-Admin-Token": "test-token"},
+        json={"active": False},
+    )
+    assert r_patch.status_code == 200
+    assert r_patch.json()["active"] is False
+
+
+def test_admin_broadcast_sms():
+    r = client.post(
+        "/admin/broadcast",
+        headers={"X-Admin-Token": "test-token"},
+        json={
+            "message": "PRB Alert: Market opens at 8am tomorrow.",
+            "language": "ha",
+            "registered_only": True,
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert data["queued_sms"] >= 1
+    assert data["language_filter"] == "ha"
+
+    logs = client.get("/sms/logs", headers={"X-Admin-Token": "test-token"}).json()
+    assert any("Market opens" in l["body"] for l in logs)
