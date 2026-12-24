@@ -32,3 +32,13 @@ class User(SQLModel, table=True):
     community: str = ""
     registered: bool = False
     registered_at: datetime = Field(default_factory=utcnow)
+
+
+class SMSLog(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    phone: str = Field(index=True)
+    direction: str = "out"          # "out" or "in"
+    body: str
+    language: str = "en"
+    status: str = "stub_queued"     # stub_queued, sent, failed, received
+    created_at: datetime = Field(default_factory=utcnow)

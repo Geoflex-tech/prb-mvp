@@ -4,15 +4,14 @@ from pathlib import Path
 
 os.environ["DATABASE_URL"] = "sqlite:///./test_prb.db"
 os.environ["ADMIN_TOKEN"] = "test-token"
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient
-from sqlmodel import Session
-
+from sqlmodel import Session, select
 from app.main import app
 from app.db import engine, init_db
-from app.models import Commodity, Price
-
+from app.models import Commodity, Price, SMSLog, User
 
 client = TestClient(app)
 
@@ -21,32 +20,20 @@ def setup_module(module):
     if os.path.exists("test_prb.db"):
         os.remove("test_prb.db")
     init_db()
-    with Session(engine) as session:
-        potato = Commodity(slug="irish-potato", name_en="Irish Potato", unit="bag")
-        maize = Commodity(slug="maize", name_en="Maize", unit="bag")
-        session.add(potato)
-        session.add(maize)
-        session.commit()
-        session.refresh(potato)
-        session.refresh(maize)
-        session.add(
-            Price(
-                commodity_id=potato.id,
-                market="Jos Market",
-                price_ngn=45000,
-            )
-        )
-        session.add(
-            Price(
-                commodity_id=maize.id,
-                market="Jos Market",
-                price_ngn=32000,
-            )
-        )
-        session.commit()
+    with Session(engine) as s:
+        potato = Commodity(slug="irish-potato", name_en="Irish Potato", name_local="Dankalin Irish", unit="bag")
+        maize = Commodity(slug="maize", name_en="Maize", name_local="Masara", unit="bag")
+        s.add(potato)
+        s.add(maize)
+        s.commit()
+        s.refresh(potato)
+        s.refresh(maize)
+        s.add(Price(commodity_id=potato.id, market="Jos Market", price_ngn=45000))
+        s.add(Price(commodity_id=maize.id, market="Jos Market", price_ngn=32000))
+        s.commit()
 
 
-def post_ussd(text: str, phone: str = "+2348000000099"):
+def _post(text: str, phone: str = "+2348000000099"):
     return client.post(
         "/ussd",
         data={
@@ -58,36 +45,146 @@ def post_ussd(text: str, phone: str = "+2348000000099"):
     )
 
 
+def test_health():
+    assert client.get("/health").json()["status"] == "ok"
+
+
 def test_main_menu():
-    response = post_ussd("")
-    assert response.status_code == 200
-    assert response.text.startswith("CON")
-    assert "Market prices" in response.text
-    assert "Weather" in response.text
-    assert "Register" in response.text
+    r = _post("")
+    assert r.status_code == 200
+    assert r.text.startswith("CON")
+    assert "Market prices" in r.text
+    assert "Weather" in r.text
+    assert "Register" in r.text
 
 
-def test_market_list_and_price():
-    market_response = post_ussd("1")
-    assert "Irish Potato" in market_response.text
-    assert "Maize" in market_response.text
+def test_market_list():
+    r = _post("1")
+    assert r.status_code == 200
+    assert "Irish Potato" in r.text
+    assert "Maize" in r.text
 
-    price_response = post_ussd("1*1")
-    assert price_response.text.startswith("END")
-    assert "45,000" in price_response.text
+
+def test_price_returns_end():
+    r = _post("1*1")
+    assert r.status_code == 200
+    assert r.text.startswith("END")
+    assert "45,000" in r.text
 
 
 def test_weather():
-    response = post_ussd("2")
-    assert response.text.startswith("END Weather - ")
-    assert "Jos:" in response.text
+    r = _post("2")
+    assert r.status_code == 200
+    assert r.text.startswith("END Weather - ")
+    assert "Jos:" in r.text
 
 
 def test_registration():
-    phone = "+2349084850109"
-    menu = post_ussd("3", phone=phone)
-    assert menu.text.startswith("CON")
-    assert "Hausa" in menu.text
+    phone = "+2348000000123"
+    r1 = _post("3", phone=phone)
+    assert r1.text.startswith("CON")
+    assert "Hausa" in r1.text
 
-    registered = post_ussd("3*2", phone=phone)
-    assert registered.text == "END Registered (Hausa)"
+    r2 = _post("3*2", phone=phone)
+    assert r2.text.startswith("END Registered (Hausa)")
+
+
+def test_admin_auth_and_price_update():
+    r_bad = client.get("/admin/prices", headers={"X-Admin-Token": "wrong"})
+    assert r_bad.status_code == 401
+
+    r_add = client.post(
+        "/admin/prices",
+        headers={"X-Admin-Token": "test-token"},
+        json={
+            "commodity_slug": "irish-potato",
+            "market": "Jos Market",
+            "price_ngn": 52000,
+            "source": "test",
+        },
+    )
+    assert r_add.status_code == 200
+    assert r_add.json()["ok"] is True
+
+    r_ussd = _post("1*1")
+    assert "52,000" in r_ussd.text
+
+
+# ---------------- IVR & SMS TESTS ----------------
+
+def test_ivr_english_flow():
+    phone = "+2348000000201"
+
+    r0 = client.post(
+        "/ivr?stage=start",
+        data={"callerNumber": phone, "sessionState": "new"},
+    )
+    assert r0.status_code == 200
+    assert "Press 1 for English" in r0.text
+    assert "<Response>" in r0.text
+
+    r1 = client.post(
+        "/ivr?stage=lang",
+        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "1"},
+    )
+    assert "Press 1 for market prices" in r1.text
+
+    r2 = client.post(
+        "/ivr?stage=main",
+        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "1"},
+    )
+    assert "Press 1 for Irish Potato" in r2.text
+    assert "Press 2 for Maize" in r2.text
+
+    r3 = client.post(
+        "/ivr?stage=market",
+        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "2"},
+    )
+    assert "Maize" in r3.text
+    assert "32,000" in r3.text
+
+
+def test_ivr_hausa_register_and_sms_log():
+    phone = "+2348000000202"
+
+    client.post(
+        "/ivr?stage=start",
+        data={"callerNumber": phone, "sessionState": "new"},
+    )
+    r1 = client.post(
+        "/ivr?stage=lang",
+        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "2"},
+    )
+    assert "Danna 1 don farashin kaya" in r1.text
+
+    r2 = client.post(
+        "/ivr?stage=main",
+        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "3"},
+    )
+    assert "Rajista ya yi nasara" in r2.text
+
+    with Session(engine) as s:
+        user = s.exec(select(User).where(User.phone == phone)).first()
+        assert user is not None
+        assert user.registered is True
+        assert user.language == "ha"
+        logs = s.exec(select(SMSLog).where(SMSLog.phone == phone)).all()
+        assert any(l.direction == "out" and l.language == "ha" for l in logs)
+
+
+def test_sms_inbound_price_and_logs():
+    phone = "+2348000000203"
+    r = client.post(
+        "/sms/inbound",
+        data={"from": phone, "to": "1234", "text": "PRICE maize"},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["ok"] is True
+    assert "Maize" in data["reply"]
+    assert "32,000" in data["reply"]
+
+    logs_resp = client.get("/sms/logs", headers={"X-Admin-Token": "test-token"})
+    assert logs_resp.status_code == 200
+    logs = logs_resp.json()
+    assert len(logs) >= 2

@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from .db import init_db
-from . import ussd, admin
+from . import ussd, admin, ivr, sms
 
 
 @asynccontextmanager
@@ -13,6 +13,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="PRB MVP", lifespan=lifespan)
 app.include_router(ussd.router, tags=["ussd"])
+app.include_router(ivr.router, tags=["ivr"])
+app.include_router(sms.router, tags=["sms"])
 app.include_router(admin.router)
 
 
@@ -73,8 +75,7 @@ def simulator_page():
       <button onclick="press('0')">0</button>
       <button onclick="press('#')">#</button>
     </div>
-    <div class="hint">Flow: Dial -> 1 -> Send -> 1 -> Send | Weather: 2 | Register: 3</div>
-  </div>
+    <div class="hint">USSD: Dial -> 1 -> Send -> 1 -> Send | Weather: 2 | Register: 3 (1 En, 2 Ha, 3 Cancel)</div>
 
 <script>
   let sessionId = "local-" + Date.now();
