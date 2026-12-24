@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 from .db import get_session
 from .models import Commodity, Price, User
 from .sms import queue_sms
+from .analytics import log_event
 
 router = APIRouter()
 
@@ -127,7 +128,9 @@ def ussd_handler(
             return "\n".join(lines)
 
         if choice == "2":
-            return f"END Weather - {fetch_weather_summary()}"
+            weather = fetch_weather_summary()
+            log_event(session, "ussd", phoneNumber, "weather_query", "ok", user.language)
+            return f"END Weather - {weather}"
 
         if choice == "3":
             return (
@@ -138,6 +141,7 @@ def ussd_handler(
                 "3. Cancel"
             )
 
+        log_event(session, "ussd", phoneNumber, "menu", "invalid", user.language)
         return "END Invalid choice."
 
     # ---- Level 2: Market price ----
@@ -145,22 +149,29 @@ def ussd_handler(
         try:
             idx = int(steps[1]) - 1
         except ValueError:
+            log_event(session, "ussd", phoneNumber, "price_query", "invalid", user.language)
             return "END Invalid input."
+
         commodities = session.exec(
             select(Commodity).where(Commodity.active == True)
         ).all()
         if not (0 <= idx < len(commodities)):
+            log_event(session, "ussd", phoneNumber, "price_query", "invalid", user.language)
             return "END Invalid choice."
+
         c = commodities[idx]
         p = get_latest_price(session, c.id)
         if not p:
+            log_event(session, "ussd", phoneNumber, "price_query", "error", user.language)
             return f"END No price for {c.name_en} yet."
+
         updated_at = p.updated_at
         if updated_at.tzinfo is None:
             updated_at = updated_at.replace(tzinfo=timezone.utc)
         age_hours = int(
             (datetime.now(timezone.utc) - updated_at).total_seconds() / 3600
         )
+        log_event(session, "ussd", phoneNumber, "price_query", "ok", user.language)
         return (
             f"END {c.name_en} - {p.market}\n"
             f"N{p.price_ngn:,} per {c.unit}\n"
@@ -171,7 +182,9 @@ def ussd_handler(
     if choice == "3" and len(steps) == 2:
         sub = steps[1]
         if sub == "3":
+            log_event(session, "ussd", phoneNumber, "registration", "cancelled", user.language)
             return "END Registration cancelled."
+
         if sub in LANG_MAP:
             user.language = LANG_MAP[sub]
             user.registered = True
@@ -184,7 +197,29 @@ def ussd_handler(
                 else "PRB: Registration successful. Dial *384*1234# for market prices and weather."
             )
             queue_sms(session, phoneNumber, welcome, language=user.language, direction="out")
+            log_event(session, "ussd", phoneNumber, "registration", "ok", user.language)
             return f"END Registered ({label}). You will receive alerts."
+
+        log_event(session, "ussd", phoneNumber, "registration", "invalid", user.language)
         return "END Invalid choice."
 
     return "END Session ended."
+def test_admin_analytics():
+    r = client.get("/admin/analytics", headers={"X-Admin-Token": "test-token"})
+    assert r.status_code == 200
+    data = r.json()
+    assert "total_events" in data
+    assert "by_channel" in data
+    assert "by_action" in data
+    assert "by_outcome" in data
+    assert "recent" in data
+    # Earlier tests trigger USSD, IVR, and SMS events
+    assert data["total_events"] > 0
+    assert data["by_channel"].get("ussd", 0) >= 1
+    assert data["by_channel"].get("ivr", 0) >= 1
+    assert data["by_channel"].get("sms", 0) >= 1
+
+
+def test_admin_analytics_unauthorized():
+    r = client.get("/admin/analytics", headers={"X-Admin-Token": "wrong"})
+    assert r.status_code == 401
