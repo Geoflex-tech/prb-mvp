@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Form, Query
 from fastapi.responses import Response
 from sqlmodel import Session, select
 from .db import get_session
-from .models import Commodity, Price, User
+from .models import Commodity, User
 from .sms import queue_sms
 from .ussd import fetch_weather_summary, get_latest_price
 
@@ -95,13 +95,11 @@ def ivr_handler(
     lang = user.language if user.language in ("en", "ha") else "en"
     digits = dtmfDigits.strip()
 
-    # ---- START ----
     if stage == "start":
         if user.registered:
             return get_digits(PROMPTS[lang]["main"], lang, "main", "main")
         return get_digits(PROMPTS["en"]["lang"], "en", "lang", "lang")
 
-    # ---- LANGUAGE SELECTION ----
     if stage == "lang":
         if digits == "1":
             user.language = "en"
@@ -118,7 +116,6 @@ def ivr_handler(
         session.commit()
         return get_digits(PROMPTS[lang]["main"], lang, "main", "main")
 
-    # ---- MAIN MENU ----
     if stage == "main":
         if digits == "1":
             prompt = market_list_prompt(session, lang)
@@ -127,9 +124,7 @@ def ivr_handler(
         if digits == "2":
             weather = fetch_weather_summary()
             text = PROMPTS[lang]["weather_prefix"] + weather
-            return xml_response(
-                f"{say_or_play(text, lang, 'weather')}<Hangup/>"
-            )
+            return xml_response(f"{say_or_play(text, lang, 'weather')}<Hangup/>")
 
         if digits == "3":
             user.registered = True
@@ -150,7 +145,6 @@ def ivr_handler(
             f'<Redirect>{escape(callback_url("main"))}</Redirect>'
         )
 
-    # ---- MARKET PRICE ----
     if stage == "market":
         commodities = session.exec(select(Commodity).where(Commodity.active == True)).all()
         try:

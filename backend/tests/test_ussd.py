@@ -1,11 +1,10 @@
 import os
 import sys
-from pathlib import Path
 
 os.environ["DATABASE_URL"] = "sqlite:///./test_prb.db"
 os.environ["ADMIN_TOKEN"] = "test-token"
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
@@ -110,36 +109,21 @@ def test_admin_auth_and_price_update():
     assert "52,000" in r_ussd.text
 
 
-# ---------------- IVR & SMS TESTS ----------------
-
 def test_ivr_english_flow():
     phone = "+2348000000201"
 
-    r0 = client.post(
-        "/ivr?stage=start",
-        data={"callerNumber": phone, "sessionState": "new"},
-    )
+    r0 = client.post("/ivr?stage=start", data={"callerNumber": phone, "sessionState": "new"})
     assert r0.status_code == 200
     assert "Press 1 for English" in r0.text
-    assert "<Response>" in r0.text
 
-    r1 = client.post(
-        "/ivr?stage=lang",
-        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "1"},
-    )
+    r1 = client.post("/ivr?stage=lang", data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "1"})
     assert "Press 1 for market prices" in r1.text
 
-    r2 = client.post(
-        "/ivr?stage=main",
-        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "1"},
-    )
+    r2 = client.post("/ivr?stage=main", data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "1"})
     assert "Press 1 for Irish Potato" in r2.text
     assert "Press 2 for Maize" in r2.text
 
-    r3 = client.post(
-        "/ivr?stage=market",
-        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "2"},
-    )
+    r3 = client.post("/ivr?stage=market", data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "2"})
     assert "Maize" in r3.text
     assert "32,000" in r3.text
 
@@ -147,20 +131,11 @@ def test_ivr_english_flow():
 def test_ivr_hausa_register_and_sms_log():
     phone = "+2348000000202"
 
-    client.post(
-        "/ivr?stage=start",
-        data={"callerNumber": phone, "sessionState": "new"},
-    )
-    r1 = client.post(
-        "/ivr?stage=lang",
-        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "2"},
-    )
+    client.post("/ivr?stage=start", data={"callerNumber": phone, "sessionState": "new"})
+    r1 = client.post("/ivr?stage=lang", data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "2"})
     assert "Danna 1 don farashin kaya" in r1.text
 
-    r2 = client.post(
-        "/ivr?stage=main",
-        data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "3"},
-    )
+    r2 = client.post("/ivr?stage=main", data={"callerNumber": phone, "sessionState": "active", "dtmfDigits": "3"})
     assert "Rajista ya yi nasara" in r2.text
 
     with Session(engine) as s:

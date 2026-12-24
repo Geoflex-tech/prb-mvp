@@ -119,8 +119,6 @@ def sms_inbound(
         session.refresh(user)
 
     lang = user.language if user.language in ("en", "ha") else "en"
-
-    # log inbound
     queue_sms(session, from_, text, language=lang, direction="in")
 
     q = text.strip().lower()

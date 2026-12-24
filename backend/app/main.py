@@ -76,6 +76,7 @@ def simulator_page():
       <button onclick="press('#')">#</button>
     </div>
     <div class="hint">USSD: Dial -> 1 -> Send -> 1 -> Send | Weather: 2 | Register: 3 (1 En, 2 Ha, 3 Cancel)</div>
+  </div>
 
 <script>
   let sessionId = "local-" + Date.now();
@@ -143,7 +144,7 @@ def admin_ui():
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
     body { font-family: Arial, sans-serif; background: #f4f6f8; color: #222; margin: 0; padding: 24px; }
-    .wrap { max-width: 960px; margin: 0 auto; }
+    .wrap { max-width: 980px; margin: 0 auto; }
     .card { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 2px 10px rgba(0,0,0,.08); margin-bottom: 18px; }
     h1, h2 { margin-top: 0; }
     input, select, button { padding: 10px; border-radius: 8px; border: 1px solid #ccc; font-size: 14px; }
@@ -191,6 +192,14 @@ def admin_ui():
     <h2>4. Users Summary</h2>
     <div id="usersSummary">Click "Load / Refresh Data".</div>
   </div>
+
+  <div class="card">
+    <h2>5. SMS Logs (Latest 20)</h2>
+    <table>
+      <thead><tr><th>Time</th><th>Phone</th><th>Dir</th><th>Lang</th><th>Status</th><th>Body</th></tr></thead>
+      <tbody id="smsBody"></tbody>
+    </table>
+  </div>
 </div>
 
 <script>
@@ -229,6 +238,16 @@ def admin_ui():
         `<table><thead><tr><th>Phone</th><th>Language</th><th>Registered</th><th>First Seen</th></tr></thead><tbody>` +
         users.users.map(u => `<tr><td>${u.phone}</td><td>${u.language}</td><td>${u.registered ? "Yes" : "No"}</td><td>${new Date(u.registered_at).toLocaleString()}</td></tr>`).join("") +
         `</tbody></table>`;
+
+      const smsLogs = await api("/sms/logs");
+      document.getElementById("smsBody").innerHTML = smsLogs.slice(0, 20).map(s => `<tr>
+        <td>${new Date(s.created_at).toLocaleString()}</td>
+        <td>${s.phone}</td>
+        <td>${s.direction}</td>
+        <td>${s.language}</td>
+        <td>${s.status}</td>
+        <td>${s.body}</td>
+      </tr>`).join("");
 
       document.getElementById("tokenMsg").textContent = "Loaded successfully.";
       document.getElementById("tokenMsg").style.color = "#0b6e4f";
