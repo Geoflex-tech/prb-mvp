@@ -1,3 +1,4 @@
+import time
 from datetime import datetime, timezone
 import httpx
 from fastapi import APIRouter, Form, Depends
@@ -12,6 +13,9 @@ router = APIRouter()
 
 LANG_MAP = {"1": "en", "2": "ha"}
 LANG_LABEL = {"en": "English", "ha": "Hausa"}
+
+WEATHER_TTL_SECONDS = 30 * 60
+_WEATHER_CACHE = {"ts": 0.0, "en": "", "ha": ""}
 
 
 def main_menu(user: User) -> str:
@@ -40,7 +44,7 @@ def get_latest_price(session: Session, commodity_id: int):
     return session.exec(stmt).first()
 
 
-def weather_code_desc(code) -> str:
+def weather_code_desc_en(code) -> str:
     if code is None:
         return "clear"
     if code == 0:
@@ -64,7 +68,35 @@ def weather_code_desc(code) -> str:
     return "mixed conditions"
 
 
-def fetch_weather_summary() -> str:
+def weather_code_desc_ha(code) -> str:
+    if code is None:
+        return "sarari"
+    if code == 0:
+        return "sarari"
+    if code in (1, 2):
+        return "gajimare kadan"
+    if code == 3:
+        return "gajimare"
+    if code in (45, 48):
+        return "hazo"
+    if 51 <= code <= 57:
+        return "ruwan sama kadan"
+    if 61 <= code <= 67:
+        return "ruwan sama"
+    if 71 <= code <= 77:
+        return "dusar kankara"
+    if 80 <= code <= 82:
+        return "ruwan sama mai karfi"
+    if 95 <= code <= 99:
+        return "hadari da ruwan sama"
+    return "yanayi gauraye"
+
+
+def fetch_weather_summary(lang: str = "en") -> str:
+    now = time.time()
+    if _WEATHER_CACHE["ts"] and (now - _WEATHER_CACHE["ts"] < WEATHER_TTL_SECONDS):
+        return _WEATHER_CACHE.get(lang) or _WEATHER_CACHE["en"]
+
     try:
         r = httpx.get(
             "https://api.open-meteo.com/v1/forecast",
@@ -79,12 +111,23 @@ def fetch_weather_summary() -> str:
         if r.status_code == 200:
             cur = r.json().get("current", {})
             temp = cur.get("temperature_2m")
-            desc = weather_code_desc(cur.get("weather_code"))
+            code = cur.get("weather_code")
             if temp is not None:
-                return f"Jos: {round(temp)}C, {desc}. Carry rain gear if cloudy."
+                t = round(temp)
+                desc_en = weather_code_desc_en(code)
+                desc_ha = weather_code_desc_ha(code)
+                en_summary = f"Jos: {t}C, {desc_en}. Carry rain gear if cloudy."
+                ha_summary = f"Jos: {t}C, {desc_ha}. Yi shiri da rigar ruwa idan gajimare."
+                _WEATHER_CACHE["ts"] = now
+                _WEATHER_CACHE["en"] = en_summary
+                _WEATHER_CACHE["ha"] = ha_summary
+                return ha_summary if lang == "ha" else en_summary
     except Exception:
         pass
-    return "Jos: ~28C, partly cloudy. Light rain possible tomorrow."
+
+    fallback_en = "Jos: ~28C, partly cloudy. Light rain possible tomorrow."
+    fallback_ha = "Jos: ~28C, gajimare kadan. Ruwan sama kadan zai iya zama gobe."
+    return fallback_ha if lang == "ha" else fallback_en
 
 
 @router.post("/ussd", response_class=PlainTextResponse)
@@ -128,8 +171,11 @@ def ussd_handler(
             return "\n".join(lines)
 
         if choice == "2":
-            weather = fetch_weather_summary()
-            log_event(session, "ussd", phoneNumber, "weather_query", "ok", user.language)
+            lang = user.language if (user.registered and user.language in ("en", "ha")) else "en"
+            weather = fetch_weather_summary(lang)
+            log_event(session, "ussd", phoneNumber, "weather_query", "ok", lang)
+            if lang == "ha":
+                return f"END Yanayi - {weather}"
             return f"END Weather - {weather}"
 
         if choice == "3":
@@ -165,11 +211,8 @@ def ussd_handler(
             log_event(session, "ussd", phoneNumber, "price_query", "error", user.language)
             return f"END No price for {c.name_en} yet."
 
-        updated_at = p.updated_at
-        if updated_at.tzinfo is None:
-            updated_at = updated_at.replace(tzinfo=timezone.utc)
         age_hours = int(
-            (datetime.now(timezone.utc) - updated_at).total_seconds() / 3600
+            (datetime.now(timezone.utc) - p.updated_at).total_seconds() / 3600
         )
         log_event(session, "ussd", phoneNumber, "price_query", "ok", user.language)
         return (
@@ -204,22 +247,3 @@ def ussd_handler(
         return "END Invalid choice."
 
     return "END Session ended."
-def test_admin_analytics():
-    r = client.get("/admin/analytics", headers={"X-Admin-Token": "test-token"})
-    assert r.status_code == 200
-    data = r.json()
-    assert "total_events" in data
-    assert "by_channel" in data
-    assert "by_action" in data
-    assert "by_outcome" in data
-    assert "recent" in data
-    # Earlier tests trigger USSD, IVR, and SMS events
-    assert data["total_events"] > 0
-    assert data["by_channel"].get("ussd", 0) >= 1
-    assert data["by_channel"].get("ivr", 0) >= 1
-    assert data["by_channel"].get("sms", 0) >= 1
-
-
-def test_admin_analytics_unauthorized():
-    r = client.get("/admin/analytics", headers={"X-Admin-Token": "wrong"})
-    assert r.status_code == 401

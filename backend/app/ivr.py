@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 from .db import get_session
 from .models import Commodity, User
 from .sms import queue_sms
+from .analytics import log_event
 from .ussd import fetch_weather_summary, get_latest_price
 
 router = APIRouter(prefix="/ivr", tags=["ivr"])
@@ -96,6 +97,7 @@ def ivr_handler(
     digits = dtmfDigits.strip()
 
     if stage == "start":
+        log_event(session, "ivr", callerNumber, "ivr_call_started", "ok", lang)
         if user.registered:
             return get_digits(PROMPTS[lang]["main"], lang, "main", "main")
         return get_digits(PROMPTS["en"]["lang"], "en", "lang", "lang")
@@ -108,12 +110,14 @@ def ivr_handler(
             user.language = "ha"
             lang = "ha"
         else:
+            log_event(session, "ivr", callerNumber, "ivr_language_set", "invalid", lang)
             return xml_response(
                 f"{say_or_play(PROMPTS['en']['invalid'], 'en', 'invalid')}"
                 f'<Redirect>{escape(callback_url("start"))}</Redirect>'
             )
         session.add(user)
         session.commit()
+        log_event(session, "ivr", callerNumber, "ivr_language_set", "ok", lang)
         return get_digits(PROMPTS[lang]["main"], lang, "main", "main")
 
     if stage == "main":
@@ -122,8 +126,9 @@ def ivr_handler(
             return get_digits(prompt, lang, "market", "market")
 
         if digits == "2":
-            weather = fetch_weather_summary()
+            weather = fetch_weather_summary(lang)
             text = PROMPTS[lang]["weather_prefix"] + weather
+            log_event(session, "ivr", callerNumber, "ivr_weather_query", "ok", lang)
             return xml_response(f"{say_or_play(text, lang, 'weather')}<Hangup/>")
 
         if digits == "3":
@@ -136,10 +141,12 @@ def ivr_handler(
                 else "PRB: Registration successful. Dial *384*1234# for market prices and weather."
             )
             queue_sms(session, callerNumber, welcome, language=lang, direction="out")
+            log_event(session, "ivr", callerNumber, "ivr_registration", "ok", lang)
             return xml_response(
                 f"{say_or_play(PROMPTS[lang]['registered'], lang, 'registered')}<Hangup/>"
             )
 
+        log_event(session, "ivr", callerNumber, "ivr_menu", "invalid", lang)
         return xml_response(
             f"{say_or_play(PROMPTS[lang]['invalid'], lang, 'invalid')}"
             f'<Redirect>{escape(callback_url("main"))}</Redirect>'
@@ -150,11 +157,13 @@ def ivr_handler(
         try:
             idx = int(digits) - 1
         except ValueError:
+            log_event(session, "ivr", callerNumber, "ivr_price_query", "invalid", lang)
             return xml_response(
                 f"{say_or_play(PROMPTS[lang]['invalid'], lang, 'invalid')}<Hangup/>"
             )
 
         if not (0 <= idx < len(commodities)):
+            log_event(session, "ivr", callerNumber, "ivr_price_query", "invalid", lang)
             return xml_response(
                 f"{say_or_play(PROMPTS[lang]['invalid'], lang, 'invalid')}<Hangup/>"
             )
@@ -162,6 +171,7 @@ def ivr_handler(
         c = commodities[idx]
         p = get_latest_price(session, c.id)
         if not p:
+            log_event(session, "ivr", callerNumber, "ivr_price_query", "error", lang)
             return xml_response(
                 f"{say_or_play(PROMPTS[lang]['no_price'], lang, 'noprice')}<Hangup/>"
             )
@@ -172,6 +182,8 @@ def ivr_handler(
         else:
             text = f"{c.name_en} at {p.market} costs {p.price_ngn:,} naira per {c.unit}."
 
+        log_event(session, "ivr", callerNumber, "ivr_price_query", "ok", lang)
         return xml_response(f"{say_or_play(text, lang, 'price')}<Hangup/>")
 
+    log_event(session, "ivr", callerNumber, "ivr_unknown_stage", "error", lang)
     return xml_response(f"{say_or_play(PROMPTS[lang]['invalid'], lang, 'invalid')}<Hangup/>")

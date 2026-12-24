@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Form, Header, HTTPException
 from sqlmodel import Session, select
 from .db import get_session
 from .models import SMSLog, Commodity, Price, User
+from .analytics import log_event
 from .config import settings
 
 router = APIRouter(prefix="/sms", tags=["sms"])
@@ -72,8 +73,10 @@ def build_price_reply(session: Session, query: str, lang: str) -> str:
 
     matched = None
     for c in commodities:
-        if c.slug.lower() in q or c.name_en.lower() in q or (
-            c.name_local and c.name_local.lower() in q
+        if (
+            c.slug.lower() in q
+            or c.name_en.lower() in q
+            or (c.name_local and c.name_local.lower() in q)
         ):
             matched = c
             break
@@ -122,15 +125,52 @@ def sms_inbound(
     queue_sms(session, from_, text, language=lang, direction="in")
 
     q = text.strip().lower()
+
+    # ---- SMS Registration ----
+    if q.startswith("register") or q.startswith("rajista"):
+        target_lang = lang
+        if "ha" in q or "hausa" in q or q.startswith("rajista"):
+            target_lang = "ha"
+        elif "en" in q or "english" in q:
+            target_lang = "en"
+
+        user.language = target_lang
+        user.registered = True
+        session.add(user)
+        session.commit()
+
+        if target_lang == "ha":
+            reply = "PRB: Rajista ya yi nasara. Yi *384*1234# don farashin kaya da yanayi."
+        else:
+            reply = "PRB: Registration successful. Dial *384*1234# for market prices and weather."
+
+        queue_sms(session, from_, reply, language=target_lang, direction="out")
+        log_event(session, "sms", from_, "sms_registration", "ok", target_lang)
+        return {"ok": True, "reply": reply}
+
+    # ---- SMS Price Query ----
     if any(k in q for k in ("price", "farashi", "farashin")):
         reply = build_price_reply(session, text, lang)
-    else:
-        if lang == "ha":
-            reply = "PRB: Yi *384*1234# don farashin kaya da yanayi."
-        else:
-            reply = "PRB: Dial *384*1234# for market prices and weather."
+        queue_sms(session, from_, reply, language=lang, direction="out")
+        log_event(session, "sms", from_, "sms_price_query", "ok", lang)
+        return {"ok": True, "reply": reply}
 
+    # ---- SMS Weather Query ----
+    if any(k in q for k in ("weather", "yanayi")):
+        from .ussd import fetch_weather_summary
+        weather = fetch_weather_summary(lang)
+        reply = f"Yanayi - {weather}" if lang == "ha" else f"Weather - {weather}"
+        queue_sms(session, from_, reply, language=lang, direction="out")
+        log_event(session, "sms", from_, "sms_weather_query", "ok", lang)
+        return {"ok": True, "reply": reply}
+
+    # ---- Help / fallback ----
+    if lang == "ha":
+        reply = "PRB: Yi *384*1234# don farashin kaya da yanayi."
+    else:
+        reply = "PRB: Dial *384*1234# for market prices and weather."
     queue_sms(session, from_, reply, language=lang, direction="out")
+    log_event(session, "sms", from_, "sms_help", "ok", lang)
     return {"ok": True, "reply": reply}
 
 

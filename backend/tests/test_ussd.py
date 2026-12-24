@@ -11,6 +11,7 @@ from sqlmodel import Session, select
 from app.main import app
 from app.db import engine, init_db
 from app.models import Commodity, Price, SMSLog, User
+from app.ussd import _WEATHER_CACHE
 
 client = TestClient(app)
 
@@ -163,7 +164,9 @@ def test_sms_inbound_price_and_logs():
     assert logs_resp.status_code == 200
     logs = logs_resp.json()
     assert len(logs) >= 2
-    def test_admin_stats():
+
+
+def test_admin_stats():
     r = client.get("/admin/stats", headers={"X-Admin-Token": "test-token"})
     assert r.status_code == 200
     data = r.json()
@@ -215,3 +218,72 @@ def test_admin_broadcast_sms():
 
     logs = client.get("/sms/logs", headers={"X-Admin-Token": "test-token"}).json()
     assert any("Market opens" in l["body"] for l in logs)
+
+
+def test_admin_analytics():
+    r = client.get("/admin/analytics", headers={"X-Admin-Token": "test-token"})
+    assert r.status_code == 200
+    data = r.json()
+    assert "total_events" in data
+    assert "by_channel" in data
+    assert "by_action" in data
+    assert "by_outcome" in data
+    assert "recent" in data
+    assert data["total_events"] > 0
+    assert data["by_channel"].get("ussd", 0) >= 1
+    assert data["by_channel"].get("ivr", 0) >= 1
+    assert data["by_channel"].get("sms", 0) >= 1
+
+
+def test_admin_analytics_unauthorized():
+    r = client.get("/admin/analytics", headers={"X-Admin-Token": "wrong"})
+    assert r.status_code == 401
+
+
+def test_weather_hausa_and_cache():
+    phone = "+2348000000777"
+    _post("3*2", phone=phone)  # register in Hausa
+
+    r = _post("2", phone=phone)
+    assert r.status_code == 200
+    assert r.text.startswith("END Yanayi - ")
+    assert "Jos:" in r.text
+    assert _WEATHER_CACHE["ts"] > 0
+    assert _WEATHER_CACHE["ha"] != ""
+    assert _WEATHER_CACHE["en"] != ""
+
+
+def test_sms_registration_en_and_ha():
+    phone_ha = "+2348000000888"
+    r_ha = client.post(
+        "/sms/inbound",
+        data={"from": phone_ha, "to": "1234", "text": "REGISTER HA"},
+    )
+    assert r_ha.status_code == 200
+    assert "Rajista" in r_ha.json()["reply"]
+
+    phone_en = "+2348000000889"
+    r_en = client.post(
+        "/sms/inbound",
+        data={"from": phone_en, "to": "1234", "text": "REGISTER EN"},
+    )
+    assert r_en.status_code == 200
+    assert "Registration successful" in r_en.json()["reply"]
+
+    with Session(engine) as s:
+        u_ha = s.exec(select(User).where(User.phone == phone_ha)).first()
+        u_en = s.exec(select(User).where(User.phone == phone_en)).first()
+        assert u_ha is not None and u_ha.registered is True and u_ha.language == "ha"
+        assert u_en is not None and u_en.registered is True and u_en.language == "en"
+
+
+def test_sms_weather_query():
+    phone = "+2348000000890"
+    r = client.post(
+        "/sms/inbound",
+        data={"from": phone, "to": "1234", "text": "WEATHER"},
+    )
+    assert r.status_code == 200
+    reply = r.json()["reply"]
+    assert "Weather - " in reply or "Yanayi - " in reply
+    assert "Jos:" in reply
