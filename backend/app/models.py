@@ -2,8 +2,10 @@ from datetime import datetime, timezone
 from typing import Optional
 from sqlmodel import SQLModel, Field
 
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
 
 class Commodity(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -13,6 +15,7 @@ class Commodity(SQLModel, table=True):
     unit: str = "bag"
     active: bool = True
 
+
 class Price(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     commodity_id: int = Field(foreign_key="commodity.id", index=True)
@@ -21,9 +24,11 @@ class Price(SQLModel, table=True):
     source: str = "manual"
     updated_at: datetime = Field(default_factory=utcnow)
 
+
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     phone: str = Field(index=True, unique=True)
     language: str = "en"
     community: str = ""
+    registered: bool = False
     registered_at: datetime = Field(default_factory=utcnow)
